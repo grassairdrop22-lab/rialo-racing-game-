@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rialo Logo Racing — With Enemies</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root{--bg:#111;--road:#e9e4d6;--panel:#cbe54e}
+    html,body{height:100%;margin:0;background:var(--bg);font-family:system-ui,Segoe UI,Roboto,monospace}
+    #wrapper{display:flex;justify-content:center;padding:20px 0}
+    canvas{background:var(--road);border-radius:8px;display:block;box-shadow:0 8px 20px rgba(0,0,0,.6)}
+    #hud{position:fixed;left:12px;top:12px;color:#111;font-weight:700;z-index:5}
+    #hud div{background:#fff;padding:8px 12px;border-radius:6px;margin-bottom:8px}
+    #pass{position:fixed;left:12px;bottom:12px;background:var(--panel);padding:8px 12px;border-radius:8px;cursor:pointer}
+    .overlay{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.8);color:#fff;padding:16px 20px;border-radius:10px;text-align:center;z-index:6}
+    .hidden{display:none}
+    button{cursor:pointer;padding:8px 12px;border-radius:8px;border:0;background:#2b6fb5;color:#fff}
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div id="score">Score: 0</div>
+    <div id="speed">Speed: 5</div>
+  </div>
+  <div id="pass">⏭ Pass</div>
+
+  <div id="wrapper">
+    <canvas id="game" width="360" height="640"></canvas>
+  </div>
+
+  <div id="gameOver" class="overlay hidden">
+    <h2>Game Over</h2>
+    <p id="finalScore">Score: 0</p>
+    <button id="restart">Restart</button>
+  </div>
+
+  <script>
+  // ---------------- CONFIG ----------------
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const ROAD = { x: 80, width: 200, height: canvas.height };
+  const LANES = 3;
+  const laneWidth = ROAD.width / LANES;
+  const laneCenters = Array.from({length:LANES}, (_,i) => ROAD.x + laneWidth/2 + i*laneWidth);
+
+  // assets (place images in ./images/ if you want)
+  const playerImg = new Image();
+  playerImg.src = './images/rialo_logo.png'; // your logo (optional)
+  let playerImgLoaded = false;
+  playerImg.onload = () => playerImgLoaded = true;
+
+  const enemyImg = new Image();
+  enemyImg.src = './images/enemy.png'; // optional enemy sprite
+  let enemyImgLoaded = false;
+  enemyImg.onload = () => enemyImgLoaded = true;
+
+  // game state
+  let state = {
+    running: true,
+    speed: 120,          // base speed in pixels/sec (affects enemy speed feel)
+    score: 0,
+    playerLane: 1,
+    playerW: 45, playerH: 45,
+    obstacles: [],
+    lastSpawn: 0,
+    spawnInterval: 1000, // ms
+    lastFrame: performance.now()
+  };
+
+  // ---------------- INPUT ----------------
+  document.addEventListener('keydown', e => {
+    if(e.key === 'ArrowLeft' || e.key === 'a') moveLeft();
+    if(e.key === 'ArrowRight' || e.key === 'd') moveRight();
+  });
+
+  // simple swipe for mobile
+  let sx = null;
+  canvas.addEventListener('touchstart', e => { sx = e.touches[0].clientX; });
+  canvas.addEventListener('touchend', e => {
+    if(sx == null) return;
+    const ex = e.changedTouches[0].clientX;
+    const dx = ex - sx;
+    if(Math.abs(dx) > 30) { if(dx < 0) moveLeft(); else moveRight(); }
+    sx = null;
+  });
+
+  function moveLeft(){ state.playerLane = Math.max(0, state.playerLane - 1); }
+  function moveRight(){ state.playerLane = Math.min(LANES-1, state.playerLane + 1); }
+
+  // ---------------- SPAWN & OBSTACLES ----------------
+  function spawnObstacle(now){
+    const lane = Math.floor(Math.random()*LANES);
+    const w = 36 + Math.random()*30; // 36..66
+    const h = 36 + Math.random()*30;
+    const speed = state.speed * (0.9 + Math.random()*0.8); // px/sec
+    const x = laneCenters[lane] - w/2;
+    const y = -h - Math.random()*120;
+    const ob = { lane, x, y, w, h, speed, lateral: 0, lastLateral: now };
+    state.obstacles.push(ob);
+  }
+
+  // ---------------- COLLISION ----------------
+  function rectsIntersect(a,b){
+    return !(b.x > a.x + a.w || b.x + b.w < a.x || b.y > a.y + a.h || b.y + b.h < a.y);
+  }
+
+  // ---------------- DRAW ----------------
+  function drawRoad(offset){
+    ctx.fillStyle = '#e9e4d6';
+    ctx.fillRect(ROAD.x, 0, ROAD.width, canvas.height);
+
+    // borders
+    ctx.fillStyle = '#bdb7a1';
+    ctx.fillRect(ROAD.x - 6, 0, 6, canvas.height);
+    ctx.fillRect(ROAD.x + ROAD.width, 0, 6, canvas.height);
+
+    // dashed center line
+    ctx.strokeStyle = '#999';
+    ctx.lineWidth = 6;
+    ctx.setLineDash([30,30]);
+    ctx.beginPath();
+    ctx.moveTo(ROAD.x + ROAD.width/2, - (offset % 60));
+    ctx.lineTo(ROAD.x + ROAD.width/2, canvas.height + 60);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function drawPlayer(){
+    const px = laneCenters[state.playerLane] - state.playerW/2;
+    const py = canvas.height - 140;
+    if(playerImgLoaded) {
+      ctx.drawImage(playerImg, px, py, state.playerW, state.playerH);
+    } else {
+      // bike placeholder: small body + two wheels
+      ctx.save();
+      ctx.translate(px + state.playerW/2, py + state.playerH/2);
+      // body
+      ctx.fillStyle = '#2b6fb5';
+      ctx.fillRect(-state.playerW/2, -state.playerH/4, state.playerW, state.playerH/2);
+      // wheels
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.arc(-state.playerW/3, state.playerH/2 - 6, 6, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(state.playerW/3, state.playerH/2 - 6, 6, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawObstacle(ob){
+    if(enemyImgLoaded) {
+      ctx.drawImage(enemyImg, ob.x, ob.y, ob.w, ob.h);
+    } else {
+      ctx.fillStyle = '#c94c4c';
+      roundRect(ctx, ob.x, ob.y, ob.w, ob.h, 6, true, false);
+      // small windshield
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillRect(ob.x + ob.w*0.2, ob.y + ob.h*0.15, ob.w*0.6, ob.h*0.25);
+    }
+  }
+
+  function roundRect(ctx, x, y, w, h, r, fill, stroke){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+    if(fill) ctx.fill();
+    if(stroke) ctx.stroke();
+  }
+
+  // ---------------- UPDATE ----------------
+  function update(dt, now){
+    // spawn
+    if(now - state.lastSpawn > state.spawnInterval){
+      spawnObstacle(now);
+      state.lastSpawn = now;
+      // slowly increase difficulty
+      if(state.spawnInterval > 450) state.spawnInterval -= 10;
+      state.speed += 0.8; // increase base speed a bit
+    }
+
+    // move obstacles
+    for(let i=state.obstacles.length-1;i>=0;i--){
+      const ob = state.obstacles[i];
+      // vertical
+      ob.y += ob.speed * dt;
+      // occasional small lateral wobble
+      if(now - ob.lastLateral > 800 + Math.random()*1200){
+        ob.lateral = (Math.random()<0.5 ? -1 : 1) * (10 + Math.random()*40); // px/sec sideways
+        ob.lastLateral = now;
+      }
+      ob.x += ob.lateral * dt;
+      // clamp to road a bit
+      ob.x = Math.max(ROAD.x + 6, Math.min(ROAD.x + ROAD.width - ob.w - 6, ob.x));
+
+      // off-screen -> remove and reward
+      if(ob.y > canvas.height + 100){
+        state.obstacles.splice(i,1);
+        state.score += 10;
+      }
+    }
+
+    // collision check with player
+    const playerRect = {
+      x: laneCenters[state.playerLane] - state.playerW/2,
+      y: canvas.height - 140,
+      w: state.playerW,
+      h: state.playerH
+    };
+    for(const ob of state.obstacles){
+      const obRect = { x: ob.x, y: ob.y, w: ob.w, h: ob.h };
+      if(rectsIntersect(playerRect, obRect)){
+        // hit -> game over
+        state.running = false;
+        showGameOver();
+        break;
+      }
+    }
+  }
+
+  // ---------------- RENDER ----------------
+  function render(offset){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // outer background
+    ctx.fillStyle = '#d9d6c7';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    // road
+    drawRoad(offset);
+
+    // obstacles
+    for(const ob of state.obstacles) drawObstacle(ob);
+
+    // player (top)
+    drawPlayer();
+
+    // HUD text
+    document.getElementById('score').textContent = `Score: ${state.score}`;
+    document.getElementById('speed').textContent = `Speed: ${Math.round(state.speed)}`;
+  }
+
+  // ---------------- GAME LOOP ----------------
+  function tick(now){
+    const dt = (now - state.lastFrame) / 1000; // seconds
+    state.lastFrame = now;
+    if(state.running){
+      update(dt, now);
+      render(now * 0.06);
+      requestAnimationFrame(tick);
+    }
+  }
+
+  // start loop immediately
+  state.lastFrame = performance.now();
+  requestAnimationFrame(tick);
+
+  // ---------------- GAME OVER UI ----------------
+  function showGameOver(){
+    const go = document.getElementById('gameOver');
+    document.getElementById('finalScore').textContent = `Score: ${state.score}`;
+    go.classList.remove('hidden');
+  }
+  document.getElementById('restart').addEventListener('click', () => {
+    // reset state
+    state.obstacles = [];
+    state.score = 0;
+    state.speed = 120;
+    state.spawnInterval = 1000;
+    state.playerLane = 1;
+    state.running = true;
+    document.getElementById('gameOver').classList.add('hidden');
+    state.lastFrame = performance.now();
+    requestAnimationFrame(tick);
+  });
+
+  // pass button (same as before)
+  document.getElementById('pass').addEventListener('click', ()=> alert('Level passed!'));
+
+  </script>
+</body>
+</html>
